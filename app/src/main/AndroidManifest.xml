@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
+
     <application
         android:name=".platform.SpatialApplication"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -22,52 +24,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Volumetric DefaultWindowContainer Configuration (full-space 3D sandbox, no 2D window) -->
-
+            <!-- Default Stage：启动即进入 Full Space（Mixed 风格，真实环境可见 + 虚拟沙盘叠加） -->
             <meta-data
-                android:name="pico.spatial.windowcontainer.id"
-                android:value="TowerDefenseVolume" />
-
-            <!-- Form.Volumetric: a 3D volume container instead of a flat 2D panel -->
+                android:name="pico.spatial.stage.id"
+                android:value="DefaultStage" />
             <meta-data
-                android:name="pico.spatial.windowcontainer.style"
-                android:value="2" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.defaultsize"
-                android:value="960x960x960" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.defaultsize.unit"
-                android:value="dp" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.resizetype"
-                android:value="0" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.resizerestriction"
+                android:name="pico.spatial.stage.style"
                 android:value="1" />
 
-            <meta-data
-                android:name="pico.spatial.windowcontainer.worldscaletype"
-                android:value="2" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.captionbar"
-                android:value="0" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.materialbackground"
-                android:value="0" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.volumealignment"
-                android:value="0" />
-
-            <meta-data
-                android:name="pico.spatial.windowcontainer.volumebasepanel"
-                android:value="0" />
         </activity>
 
         <meta-data android:name="icon.3d.list" android:resource="@array/icon_3d_list" />
