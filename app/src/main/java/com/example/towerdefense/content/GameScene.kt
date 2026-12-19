@@ -3,7 +3,6 @@ package com.example.towerdefense.content
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -33,15 +32,12 @@ import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.tracking.hand.HandAim
 import com.pico.spatial.tracking.hand.HandPinch
 import com.pico.spatial.tracking.hand.HandTrackingProvider
-import com.pico.spatial.tracking.hmd.HMDPose
-import com.pico.spatial.tracking.hmd.HMDTrackingData
-import com.pico.spatial.tracking.hmd.HMDTrackingProvider
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.content.AttachmentPanelStyle
 import com.pico.spatial.ui.foundation.content.SpatialView
-import com.pico.spatial.ui.platform.Material
+import com.pico.spatial.ui.foundation.content.attachmentPanelComponent
+import com.pico.spatial.ui.foundation.content.panelSize
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -52,8 +48,12 @@ import kotlin.math.sqrt
 /** 沙盘参数（米）：棋盘 16x12，单格 7cm → 1.12m x 0.84m，悬浮倾斜面向用户。 */
 private const val CELL = 0.07f
 private const val HEIGHT_UNIT = 0.115f
-private const val TILT_DEG = 46f
-private const val BOARD_Y = 0.0f
+private const val TILT_DEG = 15f
+private const val BOARD_Y = 0.95f
+private const val BOARD_Z = -0.80f
+/** HUD 面板固定摆位（世界坐标，米）：眼高略上、沙盘后方一点。 */
+private const val HUD_Y = 1.50f
+private const val HUD_Z = -1.32f
 /** 模型整体缩放（相对原 5cm 单格基准的 1.4 倍）。 */
 private const val S = 1.4f
 
@@ -128,11 +128,51 @@ private class HandState {
     @Volatile var pinch: HandPinch? = null
 }
 
-private class HmdState {
-    @Volatile var pose: HMDPose? = null
+private class Shot(val entity: Entity, val from: Vector3, val to: Vector3, val dur: Float, var t: Float = 0f)
+
+/** 沙盘前缘的立体控制按钮（由手部射线 + 捏合触发）。 */
+private class ControlButton(
+    val action: String,
+    val kind: TowerKind?,
+    val center: Vector3,
+    val half: Vector3,
+    val entity: Entity,
+    val mat: UnlitMaterial,
+    val baseHex: Int
+) {
+    @Volatile var enabled: Boolean = true
+    @Volatile var lastTint: Int = Int.MIN_VALUE
 }
 
-private class Shot(val entity: Entity, val from: Vector3, val to: Vector3, val dur: Float, var t: Float = 0f)
+private fun brightColor(hex: Int, k: Float): Color4 = Color4(
+    (((hex shr 16) and 0xFF) / 255f * k).coerceIn(0f, 1f),
+    (((hex shr 8) and 0xFF) / 255f * k).coerceIn(0f, 1f),
+    ((hex and 0xFF) / 255f * k).coerceIn(0f, 1f),
+    1f
+)
+
+/** 射线与轴对齐包围盒求交，返回最近正向距离，未命中返回 -1。 */
+private fun rayBox(o: Vector3, d: Vector3, c: Vector3, h: Vector3): Float {
+    var tmin = -1e9f
+    var tmax = 1e9f
+    val ox = floatArrayOf(o.x, o.y, o.z)
+    val dx = floatArrayOf(d.x, d.y, d.z)
+    val cx = floatArrayOf(c.x, c.y, c.z)
+    val hx = floatArrayOf(h.x, h.y, h.z)
+    for (i in 0..2) {
+        if (abs(dx[i]) < 1e-7f) {
+            if (ox[i] < cx[i] - hx[i] || ox[i] > cx[i] + hx[i]) return -1f
+        } else {
+            var t1 = (cx[i] - hx[i] - ox[i]) / dx[i]
+            var t2 = (cx[i] + hx[i] - ox[i]) / dx[i]
+            if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+            if (t1 > tmin) tmin = t1
+            if (t2 < tmax) tmax = t2
+            if (tmin > tmax) return -1f
+        }
+    }
+    return if (tmax < 0f) -1f else if (tmin > 0f) tmin else tmax
+}
 
 /** 塔顶高度（基准尺寸，用于弹道发射点）。 */
 private fun towerTopY(kind: TowerKind): Float = when (kind) {
@@ -372,8 +412,9 @@ fun GameScene() {
         val sceneBuilt = remember { mutableStateOf(false) }
         val sceneVer = remember { intArrayOf(-1) }
         val timeHolder = remember { FloatArray(1) }
-        val aligned = remember { BooleanArray(1) }
-        val alignedQuat = remember { arrayOfNulls<Quat>(1) }
+        val tiltRef = remember { floatArrayOf(TILT_DEG) }
+        val controls = remember { mutableListOf<ControlButton>() }
+        val hint = remember { mutableStateOf("捏合绿色 ▶ 按钮开始波次；捏合彩色塔按钮选塔；捏合草地格子建塔") }
 
         val handProvider = remember { HandTrackingProvider() }
         val handData by handProvider.dataFlow.collectAsState(null)
@@ -381,75 +422,62 @@ fun GameScene() {
         handState.aim = handData?.rightAim ?: handData?.leftAim
         handState.pinch = handData?.rightPinch ?: handData?.leftPinch
 
-        val hmdProvider = remember { HMDTrackingProvider() }
-        val hmdData by hmdProvider.dataFlow.collectAsState(
-            initial = HMDTrackingData(HMDPose(Vector3.ZERO, Quat.identity()), 0L)
-        )
-        val hmdState = remember { HmdState() }
-        hmdState.pose = if (hmdData.hmdPose.position.length() > 0.01f) hmdData.hmdPose else null
-
         val pinchActive = remember { mutableStateOf(false) }
         val pinchCooldown = remember { mutableStateOf(0f) }
         val hoverMaterial = remember { UnlitMaterial.create().apply { setBaseColor(colorOf(0x7EE0A1)) } }
 
-        DisposableEffect(handProvider, hmdProvider) {
+        DisposableEffect(handProvider) {
             handProvider.start()
-            hmdProvider.start()
-            onDispose {
-                handProvider.stop()
-                hmdProvider.stop()
+            onDispose { handProvider.stop() }
+        }
+
+        // HUD 2D 面板作为组件挂到 3D 实体上（不走 SpatialView.attachments，避免撑出空白 2D 窗口）
+        val hudPanel = attachmentPanelComponent(size = panelSize(720.dp, 250.dp)) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(text = "桌面战争 · 立体沙盘塔防 — ${levelName.value}", color = Color(0xFFFFE2A8))
+                Text(text = hud.value, color = Color(0xFFFFF3D6))
+                Text(text = msg.value, color = Color(0xFFB8E986))
+                Text(text = "下一波：${wavePreview.value}", color = Color(0xFFFFC46B))
+                Text(
+                    text = "可用塔：${towerList.value.joinToString(" / ") { it.label }}    当前：${selectedKind.value.label}（${selectedKind.value.desc}）",
+                    color = Color(0xFF9FE1FF)
+                )
+                Text(text = hint.value, color = Color(0xFFFFD27A))
+                Row {
+                    towerList.value.forEach { kind ->
+                        Button(onClick = { selectedKind.value = kind }) { Text("${kind.label} ${kind.cost}") }
+                    }
+                }
+                Row {
+                    if (phase.value == 0) {
+                        Button(onClick = { engine.startWave() }) { Text("开始波次") }
+                        Button(onClick = { engine.useSkill() }) { Text("箭雨") }
+                    }
+                    if (phase.value == 1) {
+                        if (hasNext.value) {
+                            Button(onClick = { engine.advanceLevel() }) { Text("进入下一关") }
+                        }
+                        Button(onClick = { engine.restartLevel() }) { Text("重玩本关") }
+                    }
+                    if (phase.value == 2) {
+                        Button(onClick = { engine.restartLevel() }) { Text("重新挑战") }
+                    }
+                }
             }
         }
 
         SpatialView(
-            attachments = {
-                AttachmentPanel(
-                    id = "hud",
-                    style = AttachmentPanelStyle(backgroundMaterial = Material.Regular, cornerRadius = 14.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp).width(640.dp)) {
-                        Text(text = "桌面战争 · 立体沙盘塔防 — ${levelName.value}", color = Color(0xFFFFE2A8))
-                        Text(text = hud.value, color = Color(0xFFFFF3D6))
-                        Text(text = msg.value, color = Color(0xFFB8E986))
-                        Text(text = "下一波：${wavePreview.value}", color = Color(0xFFFFC46B))
-                        Text(
-                            text = "可用塔：${towerList.value.joinToString(" / ") { it.label }}    当前：${selectedKind.value.label}（${selectedKind.value.desc}）",
-                            color = Color(0xFF9FE1FF)
-                        )
-                        Row {
-                            towerList.value.forEach { kind ->
-                                Button(onClick = { selectedKind.value = kind }) { Text("${kind.label} ${kind.cost}") }
-                            }
-                        }
-                        Row {
-                            if (phase.value == 0) {
-                                Button(onClick = { engine.startWave() }) { Text("开始波次") }
-                                Button(onClick = { engine.useSkill() }) { Text("箭雨") }
-                            }
-                            if (phase.value == 1) {
-                                if (hasNext.value) {
-                                    Button(onClick = { engine.advanceLevel() }) { Text("进入下一关") }
-                                }
-                                Button(onClick = { engine.restartLevel() }) { Text("重玩本关") }
-                            }
-                            if (phase.value == 2) {
-                                Button(onClick = { engine.restartLevel() }) { Text("重新挑战") }
-                            }
-                        }
-                    }
-                }
-            },
-            initial = { content, attachments ->
+            initial = { content, _ ->
                 if (!sceneBuilt.value) {
                     // 构建当前关卡的全部 3D 实体（切关 / 重开时也会重新调用）
                     val buildScene = fun() {
                         val root = Entity()
                         rootRef[0] = root
                         val level = engine.level
-                        val tiltRad = (TILT_DEG * PI / 180.0).toFloat()
-                        val q0 = alignedQuat[0] ?: Quat(Vector3(1f, 0f, 0f), tiltRad)
+                        val tiltRad = (tiltRef[0] * PI / 180.0).toFloat()
+                        val q0 = Quat(Vector3(1f, 0f, 0f), tiltRad)
                         root.components.get<TransformComponent>()?.apply {
-                            setPosition(Vector3(0f, BOARD_Y, 0f))
+                            setPosition(Vector3(0f, BOARD_Y, BOARD_Z))
                             setQuaternion(q0)
                         }
                         content.addEntity(root)
@@ -589,27 +617,85 @@ fun GameScene() {
                         hoverRef[0] = hover
 
                         val pointer = Entity()
-                        pointer.components.set(ModelComponent(MeshResource.createSphere(0.006f * S), matOf(0xFFD84D)))
+                        pointer.components.set(ModelComponent(MeshResource.createSphere(0.009f * S), matOf(0xFFD84D)))
                         pointer.enabled = false
                         root.addChild(pointer)
                         pointerRef[0] = pointer
+
+                        // 6.5 前缘立体控制条：开始/箭雨/选塔按钮（手部射线 + 捏合触发）
+                        controls.clear()
+                        val rimZ = GameEngine.ROWS * CELL / 2f + border / 2f
+                        root.addChild(box(matOf(0x2B1E14), 1.20f, 0.010f, 0.094f, 0f, 0.014f, rimZ))
+                        val btnY = 0.034f
+                        fun addButton(action: String, kind: TowerKind?, x: Float, hx: Float, hex: Int) {
+                            val mat = UnlitMaterial.create().apply { setBaseColor(brightColor(hex, 0.85f)) }
+                            val e = Entity()
+                            e.components.set(ModelComponent(MeshResource.createBox(Vector3(hx * 2f, 0.028f, 0.074f)), mat))
+                            e.at(x, btnY, rimZ)
+                            root.addChild(e)
+                            when (action) {
+                                "start" -> {
+                                    val white = matOf(0xFFFFFF)
+                                    e.addChild(box(white, 0.008f, 0.030f, 0.006f, -0.008f, 0.016f, 0f))
+                                    val t1 = box(white, 0.006f, 0.024f, 0.006f, 0.002f, 0.021f, 0f)
+                                    t1.components.get<TransformComponent>()?.setEulerAngles(EulerAngles(0f, 0f, -55f))
+                                    e.addChild(t1)
+                                    val t2 = box(white, 0.006f, 0.024f, 0.006f, 0.002f, 0.011f, 0f)
+                                    t2.components.get<TransformComponent>()?.setEulerAngles(EulerAngles(0f, 0f, 55f))
+                                    e.addChild(t2)
+                                }
+                                "skill" -> {
+                                    val gold = matOf(0xFFE066)
+                                    e.addChild(ball(gold, 0.006f, -0.012f, 0.024f, 0.010f))
+                                    e.addChild(ball(gold, 0.006f, 0f, 0.032f, 0.010f))
+                                    e.addChild(ball(gold, 0.006f, 0.012f, 0.024f, 0.010f))
+                                }
+                                "tower" -> {
+                                    kind?.let {
+                                        val icon = buildTowerEntity(it)
+                                        icon.scaled(0.42f).at(0f, 0.014f, 0f)
+                                        e.addChild(icon)
+                                    }
+                                }
+                                "tiltUp", "tiltDown" -> {
+                                    val white = matOf(0xFFFFFF)
+                                    val up = action == "tiltUp"
+                                    val yy = if (up) 0.006f else 0.022f
+                                    val a = box(white, 0.026f, 0.006f, 0.006f, -0.008f, yy, 0f)
+                                    a.components.get<TransformComponent>()?.setEulerAngles(EulerAngles(0f, 0f, if (up) -35f else 35f))
+                                    e.addChild(a)
+                                    val b = box(white, 0.026f, 0.006f, 0.006f, 0.008f, yy, 0f)
+                                    b.components.get<TransformComponent>()?.setEulerAngles(EulerAngles(0f, 0f, if (up) 35f else -35f))
+                                    e.addChild(b)
+                                }
+                            }
+                            controls.add(ControlButton(action, kind, Vector3(x, btnY, rimZ), Vector3(hx, 0.022f, 0.042f), e, mat, hex))
+                        }
+                        engine.level.towers.forEachIndexed { i, kind ->
+                            addButton("tower", kind, -0.52f + i * 0.118f, 0.050f, kind.colorHex)
+                        }
+                        addButton("start", null, 0.135f, 0.085f, 0x3FBF5F)
+                        addButton("skill", null, 0.300f, 0.060f, 0x3F8FE0)
+                        addButton("tiltDown", null, 0.425f, 0.045f, 0x8A7F6A)
+                        addButton("tiltUp", null, 0.525f, 0.045f, 0x8A7F6A)
                     }
 
                     buildScene()
                     sceneVer[0] = engine.sceneVersion
                     sceneBuilt.value = true
 
-                    // HUD 附件面板：挂在沙盘下方（只挂一次）
-                    val hudEntity = attachments.entity("hud")
-                    if (hudEntity != null) {
-                        hudEntity.components.get<TransformComponent>()?.setPosition(Vector3(0f, -0.50f, 0.16f))
-                        content.addEntity(hudEntity)
+                    // HUD 2D 面板：固定摆在正前方略高处，面板正面朝用户（+Z）
+                    val hudEntity = Entity()
+                    hudEntity.components.get<TransformComponent>()?.apply {
+                        setPosition(Vector3(0f, HUD_Y, HUD_Z))
+                        setQuaternion(Quat.identity())
                     }
+                    hudEntity.components.set(hudPanel)
+                    content.addEntity(hudEntity)
 
                     // 7. 每帧逻辑
                     content.subscribe(SceneEvents.Update::class.java) { event ->
                         val dt = event.deltaTime
-                        val tiltRad = (TILT_DEG * PI / 180.0).toFloat()
 
                         // 切关 / 重开：销毁旧场景并重建
                         if (engine.sceneVersion != sceneVer[0]) {
@@ -635,32 +721,34 @@ fun GameScene() {
                         timeHolder[0] += dt
                         val time = timeHolder[0]
 
-                        // HMD 朝向对齐：让沙盘 +Z 面朝用户（仅首次有效数据时对齐一次）
-                        if (!aligned[0]) {
-                            val pose = hmdState.pose
-                            if (pose != null) {
-                                val f = pose.rotation.rotateVector(Vector3.FORWARD)
-                                val len = sqrt(f.x * f.x + f.z * f.z)
-                                if (len > 0.01f) {
-                                    val yaw = atan2(-f.x / len, -f.z / len)
-                                    val q = Quat(Vector3(0f, 1f, 0f), yaw) * Quat(Vector3(1f, 0f, 0f), tiltRad)
-                                    alignedQuat[0] = q
-                                    root.components.get<TransformComponent>()?.setQuaternion(q)
-                                    aligned[0] = true
-                                }
-                            }
-                        }
+                        // 沙盘倾角（可由前缘 ▲▼ 按钮调节）
+                        root.components.get<TransformComponent>()?.setQuaternion(
+                            Quat(Vector3(1f, 0f, 0f), (tiltRef[0] * PI / 180.0).toFloat())
+                        )
 
-                        // 手部射线 → 沙盘局部坐标 → 与格子顶面求交
+                        // 手部射线 → 沙盘局部坐标 → 先测前缘控制按钮，再与格子顶面求交
                         val aim = handState.aim
                         val pinch = handState.pinch
                         var targetCell: Cell? = null
                         var hitPoint: Vector3? = null
+                        var hitButton: ControlButton? = null
+                        var pointerPos: Vector3? = null
                         if (aim != null && aim.isReady) {
                             val lo = root.convertPositionFrom(aim.aimPose.position, null)
                             val lr = root.convertRotationFrom(aim.aimPose.rotation, null)
-                            val ld = lr.rotateVector(Vector3.FORWARD)
-                            if (ld.y < -0.0001f) {
+                            val ld = lr.rotateVector(Vector3.BACK)
+                            var bestT = Float.MAX_VALUE
+                            for (b in controls) {
+                                if (!b.enabled) continue
+                                val t = rayBox(lo, ld, Vector3(b.center.x, 0.036f, b.center.z), Vector3(b.half.x, 0.026f, b.half.z))
+                                if (t > 0f && t < bestT) {
+                                    bestT = t
+                                    hitButton = b
+                                }
+                            }
+                            if (hitButton != null) {
+                                pointerPos = Vector3(lo.x + ld.x * bestT, lo.y + ld.y * bestT + 0.018f, lo.z + ld.z * bestT)
+                            } else if (ld.y < -0.0001f) {
                                 var planeH = 0f
                                 var iter = 0
                                 while (iter++ < 4) {
@@ -682,15 +770,21 @@ fun GameScene() {
                                     if (abs(nh - planeH) < 0.0008f) break
                                     planeH = nh
                                 }
+                                if (hitPoint != null) {
+                                    pointerPos = Vector3(hitPoint.x, hitPoint.y + 0.020f, hitPoint.z)
+                                }
                             }
                         }
 
                         val hover = hoverRef[0]
                         val pointer = pointerRef[0]
-                        if (hitPoint != null && targetCell != null && hover != null && pointer != null) {
+                        if (pointer != null && pointerPos != null) {
                             pointer.enabled = true
-                            pointer.components.get<TransformComponent>()?.setPosition(
-                                Vector3(hitPoint.x, hitPoint.y + 0.020f, hitPoint.z))
+                            pointer.components.get<TransformComponent>()?.setPosition(pointerPos)
+                        } else {
+                            pointer?.enabled = false
+                        }
+                        if (hitButton == null && hitPoint != null && targetCell != null && hover != null) {
                             hover.enabled = true
                             hover.components.get<TransformComponent>()?.setPosition(
                                 Vector3(engine.cellCenterX(targetCell, CELL), hitPoint.y + 0.008f,
@@ -700,16 +794,70 @@ fun GameScene() {
                                 selectedKind.value in engine.level.towers
                             hoverMaterial.setBaseColor(colorOf(if (canPlace) 0x7EE0A1 else 0xFF6B6B))
                         } else {
-                            pointer?.enabled = false
                             hover?.enabled = false
                         }
 
-                        // 捏合边沿触发建塔
+                        // 按钮状态与配色（准备/进行=绿开始+蓝箭雨+彩色选塔；通关=金下一关+橙重玩；失败=红重来）
+                        val victoryNow = engine.victory
+                        val overNow = engine.gameOver
+                        for (b in controls) {
+                            b.enabled = when (b.action) {
+                                "start", "tiltUp", "tiltDown" -> true
+                                else -> !victoryNow && !overNow
+                            }
+                            val selected = b.action == "tower" && b.kind == selectedKind.value && !victoryNow && !overNow
+                            val hl = b === hitButton
+                            val k = when {
+                                !b.enabled -> 0.30f
+                                hl -> 1.50f
+                                selected -> 1.25f
+                                else -> 0.85f
+                            }
+                            val tintHex = when {
+                                b.action == "start" && victoryNow -> 0xFFC83D
+                                b.action == "start" && overNow -> 0xE04B3F
+                                b.action == "skill" && victoryNow -> 0xE07A3F
+                                else -> b.baseHex
+                            }
+                            val tintKey = tintHex * 100 + (k * 100f).toInt()
+                            if (b.lastTint != tintKey) {
+                                b.lastTint = tintKey
+                                b.mat.setBaseColor(brightColor(tintHex, k))
+                            }
+                            val y = if (hl) 0.043f else if (selected) 0.039f else 0.034f
+                            b.entity.components.get<TransformComponent>()?.setPosition(Vector3(b.center.x, y, b.center.z))
+                        }
+
+                        // 捏合边沿触发：优先按钮，其次建塔
                         pinchCooldown.value = (pinchCooldown.value - dt).coerceAtLeast(0f)
                         val pinching = pinch != null && pinch.isReady && pinch.pinchValue > 0.7f
-                        if (pinching && !pinchActive.value && pinchCooldown.value <= 0f && targetCell != null) {
-                            engine.build(targetCell, selectedKind.value)
-                            pinchCooldown.value = 0.35f
+                        if (pinching && !pinchActive.value && pinchCooldown.value <= 0f) {
+                            val btn = hitButton
+                            if (btn != null) {
+                                when (btn.action) {
+                                    "start" -> when {
+                                        engine.victory -> if (engine.hasNextLevel) engine.advanceLevel() else engine.restartLevel()
+                                        engine.gameOver -> engine.restartLevel()
+                                        else -> engine.startWave()
+                                    }
+                                    "skill" -> when {
+                                        engine.victory -> engine.restartLevel()
+                                        engine.gameOver -> {}
+                                        else -> engine.useSkill()
+                                    }
+                                    "tower" -> btn.kind?.let { k ->
+                                        if (!engine.victory && !engine.gameOver && k in engine.level.towers) {
+                                            selectedKind.value = k
+                                        }
+                                    }
+                                    "tiltUp" -> tiltRef[0] = (tiltRef[0] + 8f).coerceAtMost(50f)
+                                    "tiltDown" -> tiltRef[0] = (tiltRef[0] - 8f).coerceAtLeast(0f)
+                                }
+                                pinchCooldown.value = 0.45f
+                            } else if (targetCell != null) {
+                                engine.build(targetCell, selectedKind.value)
+                                pinchCooldown.value = 0.35f
+                            }
                         }
                         pinchActive.value = pinching
 
@@ -850,6 +998,14 @@ fun GameScene() {
                         if (wavePreview.value != wp) wavePreview.value = wp
                         val ph = if (engine.victory) 1 else if (engine.gameOver) 2 else 0
                         if (phase.value != ph) phase.value = ph
+                        val hintText = when {
+                            engine.victory && engine.hasNextLevel -> "通关！捏合金色按钮进入下一关；捏合橙色按钮重玩本关"
+                            engine.victory -> "全部通关！捏合金色按钮重玩本关"
+                            engine.gameOver -> "基地失守！捏合红色按钮重新挑战"
+                            engine.running -> "波次进行中：捏合草地/符文格建塔；捏合蓝色按钮放箭雨"
+                            else -> "捏合绿色 ▶ 开始波次；彩色塔按钮选塔；捏合草地建塔；▲▼ 调沙盘倾角"
+                        }
+                        if (hint.value != hintText) hint.value = hintText
                         if (hasNext.value != engine.hasNextLevel) hasNext.value = engine.hasNextLevel
                         if (selectedKind.value !in engine.level.towers) {
                             selectedKind.value = engine.level.towers.first()
