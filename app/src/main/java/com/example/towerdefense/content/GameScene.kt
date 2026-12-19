@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -20,6 +23,7 @@ import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.tracking.hand.HandTrackingProvider
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
@@ -32,9 +36,18 @@ private fun colorOf(hex: Int): Color4 = Color4(
     1f
 )
 
+/** 在 Composable 与每帧 update 回调之间传递最新的手部数据。 */
+private class HandState {
+    @Volatile
+    var aim: com.pico.spatial.tracking.hand.HandAim? = null
+    @Volatile
+    var pinch: com.pico.spatial.tracking.hand.HandPinch? = null
+}
+
 /**
- * 3D 塔防沙盘场景。使用 PICO Spatial SDK 的 ECS 实体渲染棋盘、塔与敌人，
- * SceneEvents.Update 驱动游戏循环，空间 UI 按钮控制塔种/波次/技能。
+ * 3D 塔防沙盘场景。
+ * 交互：手部追踪 —— 手掌射线指向沙盘格子，捏合(pinch)放置当前选中的塔。
+ * 同时保留空间 UI 按钮用于切换塔种 / 开波次 / 空袭。
  */
 @Composable
 @Suppress("FunctionName")
@@ -46,11 +59,32 @@ fun GameScene() {
         val root = remember { Entity() }
         val gameEntities = remember { mutableMapOf<Int, Entity>() }
         val cellBuilt = remember { mutableStateOf(false) }
+        val pointerEntity = remember { Entity() }
+        val hoverEntity = remember { Entity() }
         val cellSize = 0.16f
+
+        // 手部追踪
+        val handProvider = remember { HandTrackingProvider() }
+        val handData by handProvider.dataFlow.collectAsState(null)
+        val handState = remember { HandState() }
+        // 每次重组把最新手数据写入 holder，供每帧 update 回调读取
+        handState.aim = handData?.rightAim ?: handData?.leftAim
+        handState.pinch = handData?.rightPinch ?: handData?.leftPinch
+        // 捏合状态与冷却（防止一次捏合连续建塔）
+        val pinchActive = remember { mutableStateOf(false) }
+        val pinchCooldown = remember { mutableStateOf(0f) }
+        // 悬停高亮材质（持有引用以便改色）
+        val hoverMaterial = remember { UnlitMaterial.create().apply { setBaseColor(colorOf(0x7EE0A1)) } }
+
+        DisposableEffect(handProvider) {
+            handProvider.start()
+            onDispose { handProvider.stop() }
+        }
 
         Column(modifier = Modifier.background(Color.Transparent).padding(16.dp)) {
             Text(text = "桌面战线 · PICO 塔防", color = Color.White)
             Text(text = hud.value, color = Color(0xFFFFD166))
+            Text(text = "手势：指向沙盘格子，捏合放塔", color = Color(0xFF9FE1FF))
 
             SpatialView(modifier = Modifier.weight(1f).background(Color.Transparent)) { content, _ ->
                 if (!cellBuilt.value) {
@@ -73,7 +107,6 @@ fun GameScene() {
                             root.addChild(tile)
                         }
                     }
-                    // 起点 / 终点标记
                     val markMesh = MeshResource.createBox(Vector3(cellSize * 0.8f, 0.012f, cellSize * 0.8f))
                     val startMark = Entity().apply {
                         components.set(ModelComponent(markMesh, UnlitMaterial.create().apply { setBaseColor(colorOf(0x4ADE80)) }))
@@ -90,13 +123,81 @@ fun GameScene() {
                         )
                     }
                     root.addChild(startMark); root.addChild(endMark)
+
+                    // 悬停高亮块（默认隐藏）
+                    val hoverMesh = MeshResource.createBox(Vector3(cellSize * 0.94f, 0.01f, cellSize * 0.94f))
+                    hoverEntity.apply {
+                        components.set(ModelComponent(hoverMesh, hoverMaterial))
+                        components.get<TransformComponent>()?.setPosition(Vector3(0f, 0.02f, 0f))
+                        enabled = false
+                    }
+                    root.addChild(hoverEntity)
+
+                    // 手部射线指针（小球 + 细长射线）
+                    val dotMesh = MeshResource.createSphere(0.012f)
+                    pointerEntity.apply {
+                        components.set(ModelComponent(dotMesh, UnlitMaterial.create().apply { setBaseColor(colorOf(0xFFD166)) }))
+                        enabled = false
+                    }
+                    root.addChild(pointerEntity)
+
                     content.addEntity(root)
                     cellBuilt.value = true
                 }
 
                 content.subscribe(SceneEvents.Update::class.java) { event ->
-                    engine.update(event.deltaTime, cellSize)
+                    val dt = event.deltaTime
+                    engine.update(dt, cellSize)
 
+                    // ---- 手部射线 → 沙盘格子 ----
+                    // 读 handState（remember 稳定对象），每次重组已写入最新手数据
+                    val aim = handState.aim
+                    val pinch = handState.pinch
+                    var targetCell: Cell? = null
+                    if (aim != null && aim.isReady) {
+                        val origin = aim.aimPose.position
+                        val direction = aim.aimPose.rotation.rotateVector(Vector3.FORWARD)
+                        // 与 y=0 平面求交： t = -origin.y / direction.y
+                        if (direction.y < -0.0001f) {
+                            val t = -origin.y / direction.y
+                            if (t > 0f) {
+                                val hitX = origin.x + direction.x * t
+                                val hitZ = origin.z + direction.z * t
+                                val gx = ((hitX + GameEngine.COLS * cellSize / 2f) / cellSize).toInt()
+                                val gy = ((hitZ + GameEngine.ROWS * cellSize / 2f) / cellSize).toInt()
+                                if (gx in 0 until GameEngine.COLS && gy in 0 until GameEngine.ROWS) {
+                                    targetCell = Cell(gx, gy)
+                                }
+                                pointerEntity.enabled = true
+                                pointerEntity.components.get<TransformComponent>()?.setPosition(
+                                    Vector3(hitX, 0.03f, hitZ)
+                                )
+                            } else pointerEntity.enabled = false
+                        } else pointerEntity.enabled = false
+                    } else pointerEntity.enabled = false
+
+                    if (targetCell != null) {
+                        hoverEntity.enabled = true
+                        hoverEntity.components.get<TransformComponent>()?.setPosition(
+                            Vector3(engine.cellCenterX(targetCell, cellSize), 0.02f,
+                                engine.cellCenterZ(targetCell, cellSize))
+                        )
+                        val canPlace = engine.canBuild(targetCell) && engine.resources >= selectedKind.value.cost
+                        hoverMaterial.setBaseColor(colorOf(if (canPlace) 0x7EE0A1 else 0xFF6B6B))
+                    } else hoverEntity.enabled = false
+
+                    // ---- 捏合建塔（边沿触发 + 冷却）----
+                    pinchCooldown.value = (pinchCooldown.value - dt).coerceAtLeast(0f)
+                    val pinching = pinch != null && pinch.isReady && pinch.pinchValue > 0.7f
+                    if (pinching && !pinchActive.value) {
+                        if (pinchCooldown.value <= 0f && targetCell != null) {
+                            engine.build(targetCell, selectedKind.value)
+                            pinchCooldown.value = 0.35f
+                        }
+                    }
+                    pinchActive.value = pinching
+
+                    // ---- 同步塔与敌人实体 ----
                     for (t in engine.towers) {
                         val e = gameEntities.getOrPut(t.id) {
                             val mesh = MeshResource.createBox(Vector3(cellSize * 0.6f, 0.1f, cellSize * 0.6f))

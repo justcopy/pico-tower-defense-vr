@@ -23,6 +23,7 @@ version:
 
 build:
   repo_url: "https://github.com/justcopy/pico-tower-defense-vr"
+  commit_sha: "84bcd4c3215342f7b58223cbc40042cb1fe25456"
   repo_visibility: public
   tech_stack: android_spatial
   ai_tool: custom
