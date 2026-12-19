@@ -16,14 +16,14 @@ app:
   videos: []
 
 version:
-  name: "1.2.0"
-  notes: "新增 4 个关卡与关卡推进（绿野前哨/冰封峡谷/熔岩要塞/雷鸣王座），每关独立地形、可用塔类型（逐关解锁冰/火/雷塔）与出怪波次表；沙盘放大到 1.12m×0.84m；新增兽人营地出怪洞口（石拱门+头骨+火把）与木栅基地大门；HUD 增加下一波预告与切关按钮。"
+  name: "1.2.1"
+  notes: "改为 DefaultStage 全空间沉浸模式（真实环境可见 + 沙盘叠加），手部追踪捏合可用；沙盘固定摆在面前桌面高度、默认倾角 15° 并可用前缘 ▲▼ 按钮调节；修复 HUD 空白窗口与沙盘摆位错误。原 1.2.0 内容：新增 4 个关卡与关卡推进（绿野前哨/冰封峡谷/熔岩要塞/雷鸣王座），每关独立地形、可用塔类型（逐关解锁冰/火/雷塔）与出怪波次表；沙盘放大到 1.12m×0.84m；新增兽人营地出怪洞口（石拱门+头骨+火把）与木栅基地大门；HUD 增加下一波预告与切关按钮。"
   contact_email: ""
   review_notes: "基于 PICO Spatial SDK 6.3.4 开发，Kotlin + Compose，目标设备 PICO Space Pro / PICO OS 6。"
 
 build:
   repo_url: "https://github.com/justcopy/pico-tower-defense-vr"
-  commit_sha: "e9063b7e4377a04d188ab7cb9237c27f3a8257f9"
+  commit_sha: "62efa948c023b509a14fbfc938d81e22e800b4f1"
   repo_visibility: public
   tech_stack: android_spatial
   ai_tool: custom
