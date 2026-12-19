@@ -21,7 +21,7 @@ version:
   review_notes: "基于 PICO Spatial SDK 6.3.4 开发，Kotlin + Compose，目标设备 PICO Space Pro / PICO OS 6。"
 
 build:
-  repo_url: "PENDING_GITHUB_REPO"
+  repo_url: "https://github.com/justcopy/pico-tower-defense-vr"
   repo_visibility: public
   tech_stack: android_spatial
   ai_tool: custom
