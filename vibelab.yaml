@@ -2,8 +2,8 @@
 app:
   id: "7720798187279384619"
   name: "桌面战线 VR"
-  slogan: "沙盘塔防 · 在 PICO 空间里布阵御敌"
-  description: "一款参考《桌面战争:兵团乱斗》机制的空间塔防游戏。在悬浮 3D 沙盘上布设路障改变敌人路径，搭配轻机枪、大炮、重机枪、激光四种塔，利用兵种抗性克制守住总部。支持波次推进、塔升级回收与空袭技能。"
+  slogan: "木质沙盘塔防 · 悬浮立体战场御兽人"
+  description: "一款桌面战争式立体沙盘塔防游戏。悬浮倾斜的木质棋盘沙盘上，用木箭塔、冰晶塔、火盆塔、闪电图腾与木栅路障布防，抵御一波波兽人步兵、狼骑斥候、盾卫与蛮兵的进攻，漏一个兽人基地就掉血。支持手部追踪捏合建塔、增益符文格、20 波防守与箭雨技能。"
   tags:
     - vibelab_server_vibe_app_tag_strategy
   category: game
@@ -16,14 +16,14 @@ app:
   videos: []
 
 version:
-  name: "1.0.0"
-  notes: "首个版本：3D 沙盘塔防，含寻路改路、5 类塔、4 类敌人、抗性克制、波次与空袭技能。"
+  name: "1.1.0"
+  notes: "重制为桌面战争式木质奇幻风格：volumetric 立体沙盘（悬浮倾斜 + 高低地形），木箭塔 AI 模型 + 冰/火/雷元素塔，兽人军团 4 类敌人，箭矢/元素弹道与行走动画，手部捏合建塔，增益地块与箭雨技能。"
   contact_email: ""
   review_notes: "基于 PICO Spatial SDK 6.3.4 开发，Kotlin + Compose，目标设备 PICO Space Pro / PICO OS 6。"
 
 build:
   repo_url: "https://github.com/justcopy/pico-tower-defense-vr"
-  commit_sha: "84bcd4c3215342f7b58223cbc40042cb1fe25456"
+  commit_sha: "bec893caa6e73bd74e9def458b235ea9f87fe659"
   repo_visibility: public
   tech_stack: android_spatial
   ai_tool: custom
