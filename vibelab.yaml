@@ -1,0 +1,31 @@
+# PICO Vibe Lab release configuration
+app:
+  name: "桌面战线 VR"
+  slogan: "沙盘塔防 · 在 PICO 空间里布阵御敌"
+  description: "一款参考《桌面战争:兵团乱斗》机制的空间塔防游戏。在悬浮 3D 沙盘上布设路障改变敌人路径，搭配轻机枪、大炮、重机枪、激光四种塔，利用兵种抗性克制守住总部。支持波次推进、塔升级回收与空袭技能。"
+  tags:
+    - vibelab_server_vibe_app_tag_strategy
+  category: game
+  icon: "release-assets/icon.png"
+  landscape: "release-assets/landscape.png"
+  detail_images:
+    - "release-assets/detail_1.png"
+    - "release-assets/detail_2.png"
+    - "release-assets/detail_3.png"
+  videos: []
+
+version:
+  name: "1.0.0"
+  notes: "首个版本：3D 沙盘塔防，含寻路改路、5 类塔、4 类敌人、抗性克制、波次与空袭技能。"
+  contact_email: ""
+  review_notes: "基于 PICO Spatial SDK 6.3.4 开发，Kotlin + Compose，目标设备 PICO Space Pro / PICO OS 6。"
+
+build:
+  repo_url: "PENDING_GITHUB_REPO"
+  repo_visibility: public
+  tech_stack: android_spatial
+  ai_tool: custom
+  ai_model: "Claude Opus"
+  features:
+    - controller_support
+  teammates: []
