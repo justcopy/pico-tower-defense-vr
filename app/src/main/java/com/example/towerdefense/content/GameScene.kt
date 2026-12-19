@@ -20,14 +20,17 @@ import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.event.SceneEvents
 import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.tracking.hand.HandTrackingProvider
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.content.SpatialView
+import kotlin.math.sin
 
 private fun colorOf(hex: Int): Color4 = Color4(
     ((hex shr 16) and 0xFF) / 255f,
@@ -36,18 +39,22 @@ private fun colorOf(hex: Int): Color4 = Color4(
     1f
 )
 
-/** 在 Composable 与每帧 update 回调之间传递最新的手部数据。 */
 private class HandState {
-    @Volatile
-    var aim: com.pico.spatial.tracking.hand.HandAim? = null
-    @Volatile
-    var pinch: com.pico.spatial.tracking.hand.HandPinch? = null
+    @Volatile var aim: com.pico.spatial.tracking.hand.HandAim? = null
+    @Volatile var pinch: com.pico.spatial.tracking.hand.HandPinch? = null
+}
+
+/** AI 生成的模型 URI */
+private fun towerModelUri(kind: TowerKind): String = when (kind) {
+    TowerKind.GUN -> "asset://models/tower_gun.glb"
+    TowerKind.CANNON -> "asset://models/tower_cannon.glb"
+    TowerKind.HEAVY -> "asset://models/tower_heavy.glb"
+    TowerKind.LASER -> "asset://models/tower_laser.glb"
+    TowerKind.BARRIER -> ""
 }
 
 /**
- * 3D 塔防沙盘场景。
- * 交互：手部追踪 —— 手掌射线指向沙盘格子，捏合(pinch)放置当前选中的塔。
- * 同时保留空间 UI 按钮用于切换塔种 / 开波次 / 空袭。
+ * 3D 塔防沙盘：AI 模型 + 贴图 + 动画 + 手部追踪交互。
  */
 @Composable
 @Suppress("FunctionName")
@@ -58,23 +65,20 @@ fun GameScene() {
         val selectedKind = remember { mutableStateOf(TowerKind.GUN) }
         val root = remember { Entity() }
         val gameEntities = remember { mutableMapOf<Int, Entity>() }
+        val animPhase = remember { mutableMapOf<Int, Float>() }
         val cellBuilt = remember { mutableStateOf(false) }
-        val pointerEntity = remember { Entity() }
-        val hoverEntity = remember { Entity() }
         val cellSize = 0.16f
 
-        // 手部追踪
         val handProvider = remember { HandTrackingProvider() }
         val handData by handProvider.dataFlow.collectAsState(null)
         val handState = remember { HandState() }
-        // 每次重组把最新手数据写入 holder，供每帧 update 回调读取
         handState.aim = handData?.rightAim ?: handData?.leftAim
         handState.pinch = handData?.rightPinch ?: handData?.leftPinch
-        // 捏合状态与冷却（防止一次捏合连续建塔）
         val pinchActive = remember { mutableStateOf(false) }
         val pinchCooldown = remember { mutableStateOf(0f) }
-        // 悬停高亮材质（持有引用以便改色）
         val hoverMaterial = remember { UnlitMaterial.create().apply { setBaseColor(colorOf(0x7EE0A1)) } }
+        val pointerEntity = remember { Entity() }
+        val hoverEntity = remember { Entity() }
 
         DisposableEffect(handProvider) {
             handProvider.start()
@@ -88,20 +92,25 @@ fun GameScene() {
 
             SpatialView(modifier = Modifier.weight(1f).background(Color.Transparent)) { content, _ ->
                 if (!cellBuilt.value) {
+                    // AI 生成的科技地面贴图
+                    val floorTexture = try { TextureResource.load("textures/grid-floor.png") } catch (e: Exception) { null }
                     val tileMesh = MeshResource.createBox(Vector3(cellSize * 0.92f, 0.006f, cellSize * 0.92f))
                     for (gy in 0 until GameEngine.ROWS) {
                         for (gx in 0 until GameEngine.COLS) {
                             val isPath = engine.path.any { it.x == gx && it.y == gy }
-                            val shade = if (isPath) 0x2C4258 else if (((gx + gy) and 1) == 0) 0x1E2D3E else 0x223245
-                            val mat = UnlitMaterial.create().apply { setBaseColor(colorOf(shade)) }
+                            val mat = UnlitMaterial.create().apply {
+                                if (floorTexture != null && !isPath) {
+                                    setBaseColorTexture(floorTexture)
+                                    setBaseColor(colorOf(0x99AABB))
+                                } else {
+                                    setBaseColor(colorOf(if (isPath) 0x3A5A78 else if (((gx + gy) and 1) == 0) 0x24384C else 0x2A4055))
+                                }
+                            }
                             val tile = Entity().apply {
                                 components.set(ModelComponent(tileMesh, mat))
                                 components.get<TransformComponent>()?.setPosition(
-                                    Vector3(
-                                        engine.cellCenterX(Cell(gx, gy), cellSize),
-                                        0f,
-                                        engine.cellCenterZ(Cell(gx, gy), cellSize)
-                                    )
+                                    Vector3(engine.cellCenterX(Cell(gx, gy), cellSize), 0f,
+                                        engine.cellCenterZ(Cell(gx, gy), cellSize))
                                 )
                             }
                             root.addChild(tile)
@@ -111,20 +120,15 @@ fun GameScene() {
                     val startMark = Entity().apply {
                         components.set(ModelComponent(markMesh, UnlitMaterial.create().apply { setBaseColor(colorOf(0x4ADE80)) }))
                         components.get<TransformComponent>()?.setPosition(
-                            Vector3(engine.cellCenterX(GameEngine.START, cellSize), 0.01f,
-                                engine.cellCenterZ(GameEngine.START, cellSize))
-                        )
+                            Vector3(engine.cellCenterX(GameEngine.START, cellSize), 0.01f, engine.cellCenterZ(GameEngine.START, cellSize)))
                     }
                     val endMark = Entity().apply {
                         components.set(ModelComponent(markMesh, UnlitMaterial.create().apply { setBaseColor(colorOf(0xFF6B6B)) }))
                         components.get<TransformComponent>()?.setPosition(
-                            Vector3(engine.cellCenterX(GameEngine.END, cellSize), 0.01f,
-                                engine.cellCenterZ(GameEngine.END, cellSize))
-                        )
+                            Vector3(engine.cellCenterX(GameEngine.END, cellSize), 0.01f, engine.cellCenterZ(GameEngine.END, cellSize)))
                     }
                     root.addChild(startMark); root.addChild(endMark)
 
-                    // 悬停高亮块（默认隐藏）
                     val hoverMesh = MeshResource.createBox(Vector3(cellSize * 0.94f, 0.01f, cellSize * 0.94f))
                     hoverEntity.apply {
                         components.set(ModelComponent(hoverMesh, hoverMaterial))
@@ -133,7 +137,6 @@ fun GameScene() {
                     }
                     root.addChild(hoverEntity)
 
-                    // 手部射线指针（小球 + 细长射线）
                     val dotMesh = MeshResource.createSphere(0.012f)
                     pointerEntity.apply {
                         components.set(ModelComponent(dotMesh, UnlitMaterial.create().apply { setBaseColor(colorOf(0xFFD166)) }))
@@ -149,15 +152,13 @@ fun GameScene() {
                     val dt = event.deltaTime
                     engine.update(dt, cellSize)
 
-                    // ---- 手部射线 → 沙盘格子 ----
-                    // 读 handState（remember 稳定对象），每次重组已写入最新手数据
+                    // 手部射线 → 格子
                     val aim = handState.aim
                     val pinch = handState.pinch
                     var targetCell: Cell? = null
                     if (aim != null && aim.isReady) {
                         val origin = aim.aimPose.position
                         val direction = aim.aimPose.rotation.rotateVector(Vector3.FORWARD)
-                        // 与 y=0 平面求交： t = -origin.y / direction.y
                         if (direction.y < -0.0001f) {
                             val t = -origin.y / direction.y
                             if (t > 0f) {
@@ -165,13 +166,9 @@ fun GameScene() {
                                 val hitZ = origin.z + direction.z * t
                                 val gx = ((hitX + GameEngine.COLS * cellSize / 2f) / cellSize).toInt()
                                 val gy = ((hitZ + GameEngine.ROWS * cellSize / 2f) / cellSize).toInt()
-                                if (gx in 0 until GameEngine.COLS && gy in 0 until GameEngine.ROWS) {
-                                    targetCell = Cell(gx, gy)
-                                }
+                                if (gx in 0 until GameEngine.COLS && gy in 0 until GameEngine.ROWS) targetCell = Cell(gx, gy)
                                 pointerEntity.enabled = true
-                                pointerEntity.components.get<TransformComponent>()?.setPosition(
-                                    Vector3(hitX, 0.03f, hitZ)
-                                )
+                                pointerEntity.components.get<TransformComponent>()?.setPosition(Vector3(hitX, 0.03f, hitZ))
                             } else pointerEntity.enabled = false
                         } else pointerEntity.enabled = false
                     } else pointerEntity.enabled = false
@@ -179,53 +176,75 @@ fun GameScene() {
                     if (targetCell != null) {
                         hoverEntity.enabled = true
                         hoverEntity.components.get<TransformComponent>()?.setPosition(
-                            Vector3(engine.cellCenterX(targetCell, cellSize), 0.02f,
-                                engine.cellCenterZ(targetCell, cellSize))
-                        )
+                            Vector3(engine.cellCenterX(targetCell, cellSize), 0.02f, engine.cellCenterZ(targetCell, cellSize)))
                         val canPlace = engine.canBuild(targetCell) && engine.resources >= selectedKind.value.cost
                         hoverMaterial.setBaseColor(colorOf(if (canPlace) 0x7EE0A1 else 0xFF6B6B))
                     } else hoverEntity.enabled = false
 
-                    // ---- 捏合建塔（边沿触发 + 冷却）----
                     pinchCooldown.value = (pinchCooldown.value - dt).coerceAtLeast(0f)
                     val pinching = pinch != null && pinch.isReady && pinch.pinchValue > 0.7f
-                    if (pinching && !pinchActive.value) {
-                        if (pinchCooldown.value <= 0f && targetCell != null) {
-                            engine.build(targetCell, selectedKind.value)
-                            pinchCooldown.value = 0.35f
-                        }
+                    if (pinching && !pinchActive.value && pinchCooldown.value <= 0f && targetCell != null) {
+                        engine.build(targetCell, selectedKind.value)
+                        pinchCooldown.value = 0.35f
                     }
                     pinchActive.value = pinching
 
-                    // ---- 同步塔与敌人实体 ----
+                    // 塔：AI 模型 + 旋转扫描 + 开火脉冲动画
                     for (t in engine.towers) {
                         val e = gameEntities.getOrPut(t.id) {
-                            val mesh = MeshResource.createBox(Vector3(cellSize * 0.6f, 0.1f, cellSize * 0.6f))
-                            val mat = UnlitMaterial.create().apply { setBaseColor(colorOf(t.kind.colorHex)) }
-                            Entity().apply {
-                                components.set(ModelComponent(mesh, mat))
-                                root.addChild(this)
+                            val entity = Entity()
+                            val uri = towerModelUri(t.kind)
+                            if (uri.isNotEmpty()) {
+                                try {
+                                    entity.addChild(Entity.load(uri))
+                                } catch (ex: Exception) {
+                                    entity.components.set(ModelComponent(
+                                        MeshResource.createBox(Vector3(cellSize * 0.6f, 0.1f, cellSize * 0.6f)),
+                                        UnlitMaterial.create().apply { setBaseColor(colorOf(t.kind.colorHex)) }))
+                                }
+                            } else {
+                                entity.components.set(ModelComponent(
+                                    MeshResource.createBox(Vector3(cellSize * 0.7f, 0.06f, cellSize * 0.7f)),
+                                    UnlitMaterial.create().apply { setBaseColor(colorOf(0x7A8B9C)) }))
                             }
+                            root.addChild(entity)
+                            entity
                         }
-                        e.components.get<TransformComponent>()?.setPosition(
-                            Vector3(engine.cellCenterX(t.cell, cellSize), 0.06f, engine.cellCenterZ(t.cell, cellSize))
-                        )
+                        val phase = (animPhase[t.id] ?: 0f) + dt
+                        animPhase[t.id] = phase
+                        e.components.get<TransformComponent>()?.apply {
+                            setPosition(Vector3(engine.cellCenterX(t.cell, cellSize), 0.02f, engine.cellCenterZ(t.cell, cellSize)))
+                            // 炮塔持续旋转扫描；开火瞬间放大脉冲
+                            setEulerAngles(EulerAngles(0f, (phase * 50f) % 360f, 0f))
+                            val pulse = if (t.cooldown > t.kind.cooldown * 0.7f) 1.15f else 1f
+                            setScaleVector(Vector3(pulse, pulse, pulse))
+                        }
                     }
+
+                    // 敌人：AI 坦克模型 + 上下浮动动画
                     for (en in engine.enemies) {
                         val e = gameEntities.getOrPut(en.id) {
-                            val radius = if (en.kind.boss) 0.055f else 0.04f
-                            val mesh = MeshResource.createSphere(radius)
-                            val mat = UnlitMaterial.create().apply { setBaseColor(colorOf(en.kind.colorHex)) }
-                            Entity().apply {
-                                components.set(ModelComponent(mesh, mat))
-                                root.addChild(this)
+                            val entity = Entity()
+                            try {
+                                entity.addChild(Entity.load("asset://models/enemy_tank.glb"))
+                                entity.components.get<TransformComponent>()?.setScaleVector(Vector3(0.3f, 0.3f, 0.3f))
+                            } catch (ex: Exception) {
+                                entity.components.set(ModelComponent(
+                                    MeshResource.createSphere(0.04f),
+                                    UnlitMaterial.create().apply { setBaseColor(colorOf(en.kind.colorHex)) }))
                             }
+                            root.addChild(entity)
+                            entity
                         }
-                        e.components.get<TransformComponent>()?.setPosition(Vector3(en.x, 0.06f, en.z))
+                        val phase = (animPhase[en.id] ?: 0f) + dt
+                        animPhase[en.id] = phase
+                        val bob = sin(phase * 6f) * 0.005f
+                        e.components.get<TransformComponent>()?.setPosition(Vector3(en.x, 0.03f + bob, en.z))
                     }
+
                     val alive = (engine.towers.map { it.id } + engine.enemies.map { it.id }).toSet()
                     val dead = gameEntities.keys.filter { it !in alive }
-                    dead.forEach { id -> gameEntities.remove(id)?.destroy() }
+                    dead.forEach { id -> gameEntities.remove(id)?.destroy(); animPhase.remove(id) }
 
                     hud.value = engine.hudText() + "  [${engine.message}]"
                 }
